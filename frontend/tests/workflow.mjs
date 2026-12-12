@@ -6,8 +6,11 @@ const credentials = {
   requester: ['requester.demo@bloodconnect.local', process.env.BC_DEMO_REQUESTER_PASSWORD],
   staff: ['staff.demo@bloodconnect.local', process.env.BC_DEMO_STAFF_PASSWORD],
   unrelated: ['unrelated.demo@bloodconnect.local', process.env.BC_DEMO_UNRELATED_PASSWORD],
+  admin: ['admin.demo@bloodconnect.local', process.env.BC_DEMO_ADMIN_PASSWORD],
+  staffOnly: ['staff-only.demo@bloodconnect.local', process.env.BC_DEMO_STAFF_ONLY_PASSWORD],
 }
 const registrationEmail = `registration.demo.${Date.now()}@bloodconnect.local`
+const bankRegistrationEmail = `bank.registration.demo.${Date.now()}@bloodconnect.local`
 const registrationPassword = process.env.BC_DEMO_REGISTRATION_PASSWORD
 
 if ([...Object.values(credentials).map(([, password]) => password), registrationPassword].some((value) => !value)) {
@@ -108,11 +111,250 @@ let bankId
 let inventoryId
 let stockBefore
 let stockAfterFulfilment
+let bankContext
+let bankPage
+let adminContext
+let adminPage
+let onboardingBankId
+let onboardingInventoryId
+let onboardingRequestId
 
 try {
   await test('Logged-out protected route redirects to login', async () => {
     await requester.goto(`${baseURL}/dashboard`)
     await requester.waitForURL('**/login')
+  })
+
+  await test('Bank login and registration routes render through lazy loading', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(`${baseURL}/bank/login`)
+    await page.getByRole('heading', { name: 'Sign in to the Bank Portal' }).waitFor()
+    await page.goto(`${baseURL}/bank/register`)
+    await page.getByRole('heading', { name: 'Register your blood bank' }).waitFor()
+    await context.close()
+  })
+
+  await test('Bank registration validates errors, sends the nested payload, starts a session, and shows pending status', async () => {
+    bankContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    bankPage = await bankContext.newPage()
+    await bankPage.goto(`${baseURL}/bank/register`)
+    await bankPage.getByRole('button', { name: 'Register blood bank' }).click()
+    await bankPage.getByRole('alert').waitFor()
+    await bankPage.getByLabel('First name').fill('Bank')
+    await bankPage.getByLabel('Account email').fill(bankRegistrationEmail)
+    await bankPage.getByLabel('Phone number').fill('9000000004')
+    await bankPage.getByLabel('Password', { exact: true }).fill(registrationPassword)
+    await bankPage.getByLabel('Confirm password').fill(registrationPassword)
+    await bankPage.getByLabel('Blood-bank name').fill('Browser Registration Blood Bank')
+    await bankPage.getByLabel('Category').selectOption('CHARITY')
+    await bankPage.getByLabel('Address').fill('200 Browser Test Road')
+    await bankPage.getByLabel('City').fill('Pune')
+    await bankPage.getByLabel('District').fill('Pune')
+    await bankPage.getByLabel('State').fill('Maharashtra')
+    await bankPage.getByLabel('Pincode').fill('411001')
+    await bankPage.getByLabel('Latitude').fill('18.520400')
+    await bankPage.getByLabel('Longitude').fill('73.856700')
+    const requestPromise = bankPage.waitForRequest((request) => request.url().endsWith('/api/v1/blood-banks/register/') && request.method() === 'POST')
+    await bankPage.getByRole('button', { name: 'Register blood bank' }).click()
+    const request = await requestPromise
+    const payload = request.postDataJSON()
+    assert(payload.account.email === bankRegistrationEmail, 'Bank account data was not nested under account.')
+    assert(payload.blood_bank.location.city === 'Pune', 'Bank location data was not nested under blood_bank.location.')
+    assert(!('role' in payload.account) && !('owner' in payload.blood_bank), 'Client submitted a role or owner field.')
+    await bankPage.getByRole('heading', { name: 'Blood bank registered' }).waitFor()
+    await bankPage.getByText('Awaiting verification', { exact: true }).waitFor()
+    const session = await bankPage.evaluate(() => JSON.parse(localStorage.getItem('bloodconnect_session')))
+    assert(session?.access && session?.refresh && session?.user?.roles?.includes('BLOOD_BANK_STAFF'), 'Registration response was not stored through the existing session format.')
+    await bankPage.getByRole('link', { name: 'Continue to Bank Portal' }).click()
+    await bankPage.waitForURL('**/bank/portal')
+    await bankPage.getByRole('heading', { name: 'Bank access unavailable' }).waitFor()
+    await bankPage.getByText('awaiting administrator verification', { exact: false }).waitFor()
+    assert(await bankPage.evaluate(() => localStorage.getItem('bloodconnect_session')) !== null, 'Pending portal denial cleared the authenticated session.')
+  })
+
+  await test('Fresh pending-bank login authenticates but remains operationally blocked', async () => {
+    await bankPage.getByRole('button', { name: 'Log out' }).click()
+    await waitFor(async () => await bankPage.evaluate(() => localStorage.getItem('bloodconnect_session')) === null, 'Bank logout did not clear the session.')
+    await bankPage.goto(`${baseURL}/bank/login`)
+    await bankPage.getByLabel('Email address').fill(bankRegistrationEmail)
+    await bankPage.getByLabel('Password').fill(registrationPassword)
+    await bankPage.getByRole('button', { name: 'Sign in to Bank Portal' }).click()
+    await bankPage.waitForURL('**/bank/portal')
+    await bankPage.getByRole('heading', { name: 'Bank access unavailable' }).waitFor()
+    await bankPage.getByText('awaiting administrator verification', { exact: false }).waitFor()
+    assert(await bankPage.evaluate(() => localStorage.getItem('bloodconnect_session')) !== null, 'Pending bank login did not retain its authenticated session.')
+  })
+
+  await test('Regular user bank login is denied without clearing its authenticated session', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(`${baseURL}/bank/login`)
+    await page.getByLabel('Email address').fill(credentials.requester[0])
+    await page.getByLabel('Password').fill(credentials.requester[1])
+    await page.getByRole('button', { name: 'Sign in to Bank Portal' }).click()
+    await page.waitForURL('**/bank/portal')
+    await page.getByText('not registered as blood-bank staff', { exact: false }).waitFor()
+    assert(await page.evaluate(() => localStorage.getItem('bloodconnect_session')) !== null, 'Route denial unnecessarily cleared the authenticated session.')
+    await context.close()
+  })
+
+  await test('Bank role without ownership cannot enter another bank workspace', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await login(page, credentials.unrelated)
+    await page.evaluate(() => {
+      const session = JSON.parse(localStorage.getItem('bloodconnect_session'))
+      session.user.roles = ['BLOOD_BANK_STAFF']
+      localStorage.setItem('bloodconnect_session', JSON.stringify(session))
+    })
+    await page.route('**/api/v1/auth/me/', async (route) => {
+      const response = await route.fetch()
+      const body = await response.json()
+      await route.fulfill({ response, json: { ...body, roles: ['BLOOD_BANK_STAFF'] } })
+    })
+    await page.goto(`${baseURL}/bank/portal`)
+    await page.getByRole('heading', { name: 'Bank access unavailable' }).waitFor()
+    await page.getByText('does not own an active blood bank', { exact: false }).waitFor()
+    await context.close()
+  })
+
+  await test('Normal, bank-only, and is_staff-only accounts are denied the admin route', async () => {
+    await bankPage.goto(`${baseURL}/admin/banks`)
+    await bankPage.getByRole('heading', { name: 'Access denied' }).waitFor()
+    assert(await bankPage.getByRole('link', { name: 'Bank Verification' }).count() === 0, 'Bank-only navigation exposed admin verification.')
+    for (const credential of [credentials.requester, credentials.staffOnly]) {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+      const page = await context.newPage()
+      await login(page, credential)
+      await page.goto(`${baseURL}/admin/banks`)
+      await page.getByRole('heading', { name: 'Access denied' }).waitFor()
+      assert(await page.getByRole('link', { name: 'Bank Verification' }).count() === 0, 'Unauthorized navigation exposed admin verification.')
+      assert(await page.evaluate(() => localStorage.getItem('bloodconnect_session')) !== null, 'Admin denial unnecessarily logged out the user.')
+      await context.close()
+    }
+  })
+
+  await test('Application Admin sees the pending queue, retry state, navigation, and direct refresh', async () => {
+    adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    adminPage = await adminContext.newPage()
+    await login(adminPage, credentials.admin)
+    assert(await adminPage.getByRole('link', { name: 'Bank Verification' }).isVisible(), 'Admin verification navigation was missing.')
+    let failedOnce = false
+    await adminPage.route('**/api/v1/blood-banks/**', async (route) => {
+      if (!failedOnce && route.request().method() === 'GET' && route.request().url().includes('verification_status=PENDING')) {
+        failedOnce = true
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'Temporary queue failure.' }) })
+      } else await route.continue()
+    })
+    await adminPage.goto(`${baseURL}/admin/banks`)
+    await adminPage.getByText('Temporary queue failure.', { exact: true }).waitFor()
+    await adminPage.getByRole('button', { name: 'Try again' }).click()
+    await adminPage.getByRole('heading', { name: 'Browser Registration Blood Bank' }).waitFor()
+    await adminPage.unroute('**/api/v1/blood-banks/**')
+    await adminPage.reload()
+    await adminPage.getByRole('heading', { name: 'Bank verification' }).waitFor()
+    await adminPage.getByRole('heading', { name: 'Browser Registration Blood Bank' }).waitFor()
+    for (const width of [320, 375, 390, 768, 1024, 1440]) {
+      await adminPage.setViewportSize({ width, height: 900 })
+      const metrics = await adminPage.evaluate(() => ({ width: innerWidth, scrollWidth: document.documentElement.scrollWidth }))
+      assert(metrics.scrollWidth <= metrics.width, `${width}px admin queue overflowed horizontally.`)
+      assert(await adminPage.getByRole('button', { name: 'Review registration' }).isVisible(), `${width}px admin review action was hidden.`)
+    }
+  })
+
+  await test('Application Admin approves with the supported payload and prevents duplicate submission', async () => {
+    const row = adminPage.locator('.admin-bank-row').filter({ hasText: 'Browser Registration Blood Bank' })
+    await row.getByRole('button', { name: 'Review registration' }).click()
+    const review = await openActionDialog(adminPage, 'Review blood-bank registration')
+    await review.getByRole('button', { name: 'Approve', exact: true }).click()
+    const confirmation = await openActionDialog(adminPage, 'Approve blood bank')
+    await confirmation.getByLabel('Review remarks (optional)').fill('E2E approval review complete.')
+    let verificationCalls = 0
+    await adminPage.route('**/*', async (route) => {
+      if (route.request().method() === 'POST' && route.request().url().endsWith('/verify/')) {
+        verificationCalls += 1
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+      await route.continue()
+    })
+    const requestPromise = adminPage.waitForRequest((request) => request.url().endsWith('/verify/') && request.method() === 'POST')
+    const responsePromise = adminPage.waitForResponse((response) => response.url().endsWith('/verify/') && response.request().method() === 'POST')
+    const confirm = confirmation.getByRole('button', { name: 'Confirm approval' })
+    await confirm.click()
+    const saving = confirmation.getByRole('button', { name: 'Saving decision…' })
+    assert(await saving.isDisabled(), 'Approval button was not disabled while saving.')
+    await saving.evaluate((node) => node.click())
+    const request = await requestPromise
+    assert(request.postDataJSON().status === 'APPROVED' && request.postDataJSON().remarks === 'E2E approval review complete.', 'Approval payload did not match the verification contract.')
+    assert((await responsePromise).status() === 200, 'Approval API did not succeed.')
+    assert(verificationCalls === 1, `Approval submitted ${verificationCalls} times.`)
+    await adminPage.unroute('**/*')
+    await adminPage.getByText('approved successfully', { exact: false }).waitFor()
+    const publicContext = await browser.newContext()
+    const publicPage = await publicContext.newPage()
+    await publicPage.goto(baseURL)
+    const publicResult = await publicPage.evaluate(async () => (await fetch('/api/v1/blood-banks/?search=Browser%20Registration%20Blood%20Bank')).json())
+    assert(publicResult.count === 1 && publicResult.results[0].verification_status === 'VERIFIED', 'Approved bank did not enter public discovery as verified.')
+    await publicContext.close()
+  })
+
+  await test('Fresh approved-bank login opens operations and creates audited inventory', async () => {
+    await bankPage.getByRole('button', { name: 'Log out' }).click()
+    await bankPage.goto(`${baseURL}/bank/login`)
+    await bankPage.getByLabel('Email address').fill(bankRegistrationEmail)
+    await bankPage.getByLabel('Password').fill(registrationPassword)
+    await bankPage.getByRole('button', { name: 'Sign in to Bank Portal' }).click()
+    await bankPage.waitForURL('**/bank/portal')
+    await bankPage.getByRole('heading', { name: 'Blood-bank operations' }).waitFor()
+
+    const bankResponse = await apiCall(bankPage, 'blood-banks/?search=Browser%20Registration%20Blood%20Bank')
+    onboardingBankId = bankResponse.data.results[0].id
+    const groups = await apiCall(bankPage, 'blood-groups/')
+    const components = await apiCall(bankPage, 'blood-components/')
+    const bloodGroup = groups.data.find((row) => row.name === 'O Positive')
+    const component = components.data.find((row) => row.name === 'Whole Blood')
+    const created = await apiCall(bankPage, 'inventory/', {
+      method: 'POST',
+      body: { blood_bank: onboardingBankId, blood_group: bloodGroup.id, component: component.id },
+    })
+    assert(created.status === 201, `Approved bank inventory creation returned ${created.status}.`)
+    onboardingInventoryId = created.data.id
+    const stocked = await apiCall(bankPage, `inventory/${onboardingInventoryId}/update-stock/`, {
+      method: 'POST',
+      body: { transaction_type: 'RECEIVED', quantity: 6, reason: 'Initial approved-bank stock', reference_number: 'ONBOARDING-001' },
+    })
+    assert(stocked.status === 200 && stocked.data.total_units === 6, 'Approved bank could not record initial inventory.')
+  })
+
+  await test('Application Admin rejects with remarks and the queue becomes empty', async () => {
+    const rejectedEmail = `rejected.bank.${Date.now()}@bloodconnect.local`
+    const registration = await adminPage.evaluate(async ({ rejectedEmail, registrationPassword }) => {
+      const response = await fetch('/api/v1/blood-banks/register/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account: { email: rejectedEmail, password: registrationPassword, password_confirm: registrationPassword, first_name: 'Rejected', last_name: 'Bank' }, blood_bank: { name: 'Rejected Browser Blood Bank', category: 'PRIVATE', location: { city: 'Pune', district: 'Pune', state: 'Maharashtra', pincode: '411001' }, contact_number: '9000000005', email: rejectedEmail } }) })
+      return { status: response.status, data: await response.json() }
+    }, { rejectedEmail, registrationPassword })
+    assert(registration.status === 201, 'Could not create the isolated rejection fixture.')
+    await adminPage.getByRole('button', { name: 'Refresh queue' }).click()
+    const row = adminPage.locator('.admin-bank-row').filter({ hasText: 'Rejected Browser Blood Bank' })
+    await row.getByRole('button', { name: 'Review registration' }).click()
+    const review = await openActionDialog(adminPage, 'Review blood-bank registration')
+    await review.getByRole('button', { name: 'Reject', exact: true }).click()
+    const confirmation = await openActionDialog(adminPage, 'Reject blood bank')
+    await confirmation.getByLabel('Review remarks (optional)').fill('E2E rejection reason.')
+    const requestPromise = adminPage.waitForRequest((request) => request.url().endsWith('/verify/') && request.method() === 'POST')
+    await confirmation.getByRole('button', { name: 'Confirm rejection' }).click()
+    const request = await requestPromise
+    assert(request.postDataJSON().status === 'REJECTED' && request.postDataJSON().remarks === 'E2E rejection reason.', 'Rejection payload did not match the verification contract.')
+    await adminPage.getByText('rejected successfully', { exact: false }).waitFor()
+    await adminPage.getByText('No pending registrations', { exact: true }).waitFor()
+    const publicResult = await adminPage.evaluate(async () => {
+      const session = localStorage.getItem('bloodconnect_session')
+      localStorage.removeItem('bloodconnect_session')
+      const data = await (await fetch('/api/v1/blood-banks/?search=Rejected%20Browser%20Blood%20Bank')).json()
+      localStorage.setItem('bloodconnect_session', session)
+      return data
+    })
+    assert(publicResult.count === 0, 'Rejected bank appeared in public discovery.')
   })
 
   await test('Unsuccessful login shows an understandable error', async () => {
@@ -153,6 +395,36 @@ try {
     await requester.getByRole('heading', { name: /Hello,/ }).waitFor()
     assert(await requester.getByRole('button', { name: 'Log out' }).isVisible(), 'Authenticated UI disappeared after a network error.')
     await requester.unroute('**/api/v1/auth/me/')
+  })
+
+  await test('Newly approved bank completes its first assigned request lifecycle', async () => {
+    onboardingRequestId = await createRequest(requester, {
+      bankId: onboardingBankId,
+      units: 2,
+      patient: 'Approved Bank Lifecycle Patient',
+    })
+    await bankPage.goto(`${baseURL}/requests/${onboardingRequestId}`)
+    await bankPage.getByRole('button', { name: 'Update status' }).click()
+    await submitActionDialog(bankPage, { title: 'Update request status', fields: [{ label: 'New status', type: 'select', value: 'UNDER_REVIEW' }, { label: 'Status note', value: 'Onboarding review' }], confirm: 'Update status' })
+    await bankPage.getByRole('button', { name: 'Update status' }).click()
+    await submitActionDialog(bankPage, { title: 'Update request status', fields: [{ label: 'New status', type: 'select', value: 'ACCEPTED' }, { label: 'Status note', value: 'Onboarding accepted' }], confirm: 'Update status' })
+    await bankPage.getByRole('button', { name: 'Reserve stock' }).click()
+    await submitActionDialog(bankPage, { title: 'Reserve inventory', fields: [{ label: 'Units to reserve', value: 2 }], confirm: 'Reserve stock' })
+    await bankPage.getByRole('button', { name: 'Fulfil' }).click()
+    await submitActionDialog(bankPage, { title: 'Fulfil reserved inventory', fields: [{ label: 'Units to fulfil', value: 2 }, { label: 'Fulfilment note', value: 'First approved-bank fulfilment' }], confirm: 'Record fulfilment' })
+    await bankPage.getByText('Completed', { exact: true }).first().waitFor()
+
+    const inventory = await apiCall(bankPage, `inventory/${onboardingInventoryId}/`)
+    const request = await apiCall(bankPage, `blood-requests/${onboardingRequestId}/`)
+    const transactions = await apiCall(bankPage, `inventory/${onboardingInventoryId}/transactions/`)
+    const ownedInventory = await apiCall(bankPage, 'inventory/?owned=true')
+    const assignedRequests = await apiCall(bankPage, 'blood-requests/?assigned_to_my_bank=true')
+    const transactionTypes = transactions.data.results.map((row) => row.transaction_type)
+    assert(inventory.data.total_units === 4 && inventory.data.reserved_units === 0, 'Approved-bank fulfilment did not reconcile stock.')
+    assert(request.data.status === 'COMPLETED' && request.data.status_history.length >= 4, 'Approved-bank request history was incomplete.')
+    assert(transactionTypes.includes('RECEIVED') && transactionTypes.includes('ISSUED'), 'Approved-bank transaction history missed stock movements.')
+    assert(ownedInventory.data.results.every((row) => row.blood_bank_name === 'Browser Registration Blood Bank'), 'Approved-bank inventory scope leaked another bank.')
+    assert(assignedRequests.data.results.some((row) => row.id === onboardingRequestId), 'Approved-bank assigned request was missing from its scope.')
   })
 
   await test('Demo bank directory and address-based nearby search render correctly', async () => {
@@ -433,6 +705,8 @@ try {
     }
   })
 } finally {
+  if (bankContext) await bankContext.close()
+  if (adminContext) await adminContext.close()
   await requesterContext.close()
   await staffContext.close()
   await unrelatedContext.close()

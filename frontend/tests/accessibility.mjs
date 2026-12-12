@@ -4,7 +4,9 @@ const baseURL = process.env.BC_FRONTEND_URL || 'http://127.0.0.1:5173'
 const executablePath = process.env.BC_BROWSER_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'
 const requesterCredentials = ['requester.demo@bloodconnect.local', process.env.BC_DEMO_REQUESTER_PASSWORD]
 const staffCredentials = ['staff.demo@bloodconnect.local', process.env.BC_DEMO_STAFF_PASSWORD]
-if (!requesterCredentials[1] || !staffCredentials[1]) throw new Error('BC_DEMO_REQUESTER_PASSWORD and BC_DEMO_STAFF_PASSWORD are required.')
+const adminCredentials = ['admin.demo@bloodconnect.local', process.env.BC_DEMO_ADMIN_PASSWORD]
+const registrationPassword = process.env.BC_DEMO_REGISTRATION_PASSWORD
+if (!requesterCredentials[1] || !staffCredentials[1] || !adminCredentials[1] || !registrationPassword) throw new Error('Requester, staff, admin, and registration demo passwords are required.')
 
 const assert = (condition, message) => { if (!condition) throw new Error(message) }
 const results = []
@@ -69,10 +71,13 @@ const requesterContext = await browser.newContext({ viewport: { width: 1440, hei
 const staffContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
 const requester = await requesterContext.newPage()
 const staff = await staffContext.newPage()
+const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+const admin = await adminContext.newPage()
 
 try {
   await login(requester, requesterCredentials)
   await login(staff, staffCredentials)
+  await login(admin, adminCredentials)
   const bank = (await api(staff, 'blood-banks/?search=BloodConnect%20Demo%20Test%20Bank')).data.results[0]
   const groups = (await api(requester, 'blood-groups/')).data
   const components = (await api(requester, 'blood-components/')).data
@@ -96,6 +101,47 @@ try {
     const notifications = requester.getByRole('link', { name: 'Notifications' })
     await notifications.focus(); await notifications.press('Enter')
     await requester.getByRole('heading', { name: 'Notifications' }).waitFor()
+  })
+
+  await test('Bank authentication forms expose labels, focus, and validation errors', async () => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } })
+    const page = await context.newPage()
+    await page.goto(`${baseURL}/bank/login`)
+    const email = page.getByLabel('Email address')
+    await email.focus()
+    assert(await email.evaluate((node) => document.activeElement === node), 'Bank login email could not receive keyboard focus.')
+    assert(await page.getByLabel('Password').isVisible(), 'Bank login password has no accessible label.')
+    await page.goto(`${baseURL}/bank/register`)
+    await page.getByRole('heading', { name: 'Register your blood bank' }).waitFor()
+    assert(await page.getByLabel('Account email').isVisible(), 'Bank account email has no accessible label.')
+    assert(await page.getByLabel('Blood-bank name').isVisible(), 'Blood-bank name has no accessible label.')
+    await page.getByRole('button', { name: 'Register blood bank' }).focus()
+    await page.keyboard.press('Enter')
+    await page.getByRole('alert').waitFor()
+    assert(await page.getByLabel('Account email').getAttribute('aria-invalid') === 'true', 'Server validation did not mark the account email invalid.')
+    assert(await page.getByLabel('Account email').getAttribute('aria-describedby'), 'Registration error was not associated with its input.')
+    await context.close()
+  })
+
+  await test('Admin bank review and decision dialogs trap and restore keyboard focus', async () => {
+    const email = `accessibility.bank.${Date.now()}@bloodconnect.local`
+    const registration = await admin.evaluate(async ({ email, registrationPassword }) => {
+      const response = await fetch('/api/v1/blood-banks/register/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account: { email, password: registrationPassword, password_confirm: registrationPassword, first_name: 'Accessibility', last_name: 'Bank' }, blood_bank: { name: 'Accessibility Review Blood Bank', category: 'OTHER', location: { city: 'Pune', state: 'Maharashtra' } } }) })
+      return response.status
+    }, { email, registrationPassword })
+    assert(registration === 201, 'Could not create the accessibility bank review fixture.')
+    await admin.goto(`${baseURL}/admin/banks`)
+    const trigger = admin.locator('.admin-bank-row').filter({ hasText: 'Accessibility Review Blood Bank' }).getByRole('button', { name: 'Review registration' })
+    await assertEscapeRestores(admin, trigger, 'Review blood-bank registration')
+    await trigger.click()
+    const review = admin.getByRole('dialog', { name: 'Review blood-bank registration' })
+    await assertOpenFocus(admin, review); await assertTrap(admin, review)
+    await review.getByRole('button', { name: 'Reject', exact: true }).click()
+    const confirmation = admin.getByRole('dialog', { name: 'Reject blood bank' })
+    await assertOpenFocus(admin, confirmation); await assertTrap(admin, confirmation)
+    assert(await confirmation.getByLabel('Review remarks (optional)').isVisible(), 'Review remarks did not have an accessible label.')
+    await admin.keyboard.press('Escape')
+    assert(await confirmation.count() === 0, 'Verification confirmation remained open after Escape.')
   })
 
   await test('Nearby search labels and location action work from the keyboard', async () => {
@@ -151,7 +197,7 @@ try {
     await assertButtonRestores(requester, requester.getByRole('button', { name: 'Start questionnaire' }), 'Preliminary donor screening', 'Cancel')
   })
 } finally {
-  await requesterContext.close(); await staffContext.close(); await browser.close()
+  await requesterContext.close(); await staffContext.close(); await adminContext.close(); await browser.close()
 }
 
 console.log(`SUMMARY ${results.length}/${results.length} passed`)

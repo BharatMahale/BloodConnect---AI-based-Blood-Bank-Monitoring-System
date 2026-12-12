@@ -1,4 +1,5 @@
 from django_filters import rest_framework as filters
+
 from .models import BloodBank
 
 
@@ -31,6 +32,9 @@ class BloodBankFilter(filters.FilterSet):
     verified = filters.BooleanFilter(
         method="filter_verified",
     )
+    verification_status = filters.ChoiceFilter(
+        choices=BloodBank.VerificationStatus.choices,
+    )
     has_coordinates = filters.BooleanFilter(
         method="filter_has_coordinates",
     )
@@ -46,6 +50,7 @@ class BloodBankFilter(filters.FilterSet):
             "component_available",
             "apheresis_available",
             "verified",
+            "verification_status",
             "has_coordinates",
         )
 

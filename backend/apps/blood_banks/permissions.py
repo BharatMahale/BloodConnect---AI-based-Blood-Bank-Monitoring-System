@@ -2,7 +2,30 @@ from rest_framework.permissions import (
     SAFE_METHODS,
     BasePermission,
 )
+
 from apps.accounts.permissions import is_application_admin
+
+
+def is_operational_blood_bank(blood_bank):
+    return bool(
+        blood_bank
+        and blood_bank.is_active
+        and blood_bank.verification_status
+        == blood_bank.VerificationStatus.VERIFIED
+    )
+
+
+def can_operate_blood_bank(user, blood_bank):
+    if not user or not user.is_authenticated:
+        return False
+
+    if is_application_admin(user):
+        return True
+
+    return bool(
+        is_operational_blood_bank(blood_bank)
+        and blood_bank.owner_id == user.id
+    )
 
 
 class IsBloodBankOwnerOrAdminOrReadOnly(

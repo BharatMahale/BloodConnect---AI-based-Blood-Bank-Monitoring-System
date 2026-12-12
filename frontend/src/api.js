@@ -30,7 +30,14 @@ export function errorMessage(error) {
 export function fieldErrors(error) {
   const data = error?.data
   if (!data || typeof data !== 'object' || data.detail) return {}
-  return Object.fromEntries(Object.entries(data).map(([key, value]) => [key, Array.isArray(value) ? value.join(' ') : String(value)]))
+  const result = {}
+  const visit = (value, key) => {
+    if (Array.isArray(value)) result[key] = value.join(' ')
+    else if (value && typeof value === 'object') Object.entries(value).forEach(([child, childValue]) => visit(childValue, key ? `${key}.${child}` : child))
+    else result[key] = String(value)
+  }
+  Object.entries(data).forEach(([key, value]) => visit(value, key))
+  return result
 }
 
 async function refreshSession() {

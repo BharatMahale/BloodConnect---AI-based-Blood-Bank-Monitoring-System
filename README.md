@@ -206,14 +206,18 @@ The generated OpenAPI schema is authoritative for detailed request and response 
 10. Verify inventory and transaction history.
 11. Review the donor profile and complete preliminary screening.
 12. Review notifications.
-13. Log out.
+13. Register a new bank and confirm that its authenticated pending account cannot enter operations.
+14. Sign in as an Application Admin and review pending banks at `/admin/banks`.
+15. Approve or reject a registration with optional review remarks; each decision is final.
+16. Sign in again as the approved bank and complete its first inventory and assigned-request lifecycle.
+17. Log out.
 
 ## Current status
 
-- Backend checks and 164 backend tests: verified passing
+- Backend checks and 191 backend tests: verified passing
 - Frontend lint and production build: verified passing
-- Focused runtime accessibility suite: 3/3 passing
-- Real Microsoft Edge workflow: 17/17 passing
+- Focused runtime accessibility suite: 6/6 passing
+- Real Microsoft Edge workflow: 28/28 passing
 - Route content is lazy-loaded; the eager JavaScript bundle was reduced by approximately 16.7% in the measured audit
 - Actual screen-reader testing has not been performed
 - Production deployment has not been performed
@@ -229,7 +233,7 @@ Known limitations are that browser tokens are stored in `localStorage`, direct d
 Current UI limitations:
 
 - no general account/profile or password-change screen;
-- no self-service bank onboarding, editing, verification, or deactivation UI;
+- no self-service bank editing or deactivation UI;
 - no nearby-donor matching or donation-recording UI;
 - no separate assignment-history screen;
 - no explicit donor communication-consent model;

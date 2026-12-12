@@ -1,6 +1,8 @@
-from django.db import transaction
 from rest_framework import serializers
+
 from apps.blood_banks.models import BloodBank
+from apps.blood_banks.permissions import can_operate_blood_bank
+
 from .models import (
     BloodComponent,
     BloodGroup,
@@ -93,6 +95,33 @@ class BloodInventorySerializer(
             obj.total_units
             - obj.reserved_units
         )
+
+    def validate(self, attrs):
+        blood_bank = attrs.get(
+            "blood_bank",
+            getattr(self.instance, "blood_bank", None),
+        )
+        request = self.context.get("request")
+
+        if (
+            blood_bank
+            and request
+            and not can_operate_blood_bank(
+                request.user,
+                blood_bank,
+            )
+        ):
+            raise serializers.ValidationError(
+                {
+                    "blood_bank": (
+                        "Only an approved, active blood-bank "
+                        "owner or an administrator can manage "
+                        "this inventory."
+                    )
+                }
+            )
+
+        return attrs
 
     def to_representation(self, instance):
         representation = super().to_representation(instance)

@@ -1,9 +1,11 @@
 from django.contrib.auth.password_validation import validate_password
 from django.db import transaction
 from rest_framework import serializers
-from rest_framework_simplejwt.serializers import (TokenObtainPairSerializer)
+from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from rest_framework_simplejwt.tokens import RefreshToken
+
 from .models import Role, User, UserRole
+from .permissions import is_application_admin
 
 
 class RoleSerializer(serializers.ModelSerializer):
@@ -18,6 +20,7 @@ class RoleSerializer(serializers.ModelSerializer):
 class UserSerializer(serializers.ModelSerializer):
     roles = serializers.SerializerMethodField()
     primary_role = serializers.SerializerMethodField()
+    is_application_admin = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -30,6 +33,7 @@ class UserSerializer(serializers.ModelSerializer):
             "is_email_verified",
             "roles",
             "primary_role",
+            "is_application_admin",
             "created_at",
             "updated_at",
         )
@@ -39,6 +43,7 @@ class UserSerializer(serializers.ModelSerializer):
             "is_email_verified",
             "roles",
             "primary_role",
+            "is_application_admin",
             "created_at",
             "updated_at",
         )
@@ -65,6 +70,9 @@ class UserSerializer(serializers.ModelSerializer):
             return assignment.role.code
 
         return None
+
+    def get_is_application_admin(self, user) -> bool:
+        return is_application_admin(user)
 
 
 class RegisterSerializer(serializers.Serializer):

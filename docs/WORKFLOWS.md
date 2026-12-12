@@ -149,6 +149,24 @@
 - **Result:** Privacy-safe aggregate counts for public banks, available donors, active requests, and completed donations.
 - **Authorization:** Public endpoint; individual donor/request data is not returned.
 
+## R. Blood-bank verification
+
+- **Actor:** Application Admin with an active `ADMIN` role, or Django superuser
+- **Preconditions:** A user-submitted bank in `PENDING` verification status
+- **Steps:** Open `/admin/banks`, review the scoped bank details, then confirm `APPROVED` or `REJECTED` with optional remarks.
+- **Result:** Approval changes the bank to `VERIFIED`, records the reviewer and review time, and makes an otherwise active/public bank eligible for discovery and assignment. Rejection changes it to `REJECTED` and keeps it excluded.
+- **Authorization:** The backend verification action uses `is_application_admin`; Django `is_staff` alone, regular users, and bank owners cannot record decisions.
+
+The decision endpoint accepts a bank only while its current state is `PENDING`. It locks the bank and pending review record in one transaction where the database supports row locks. A repeated approval, repeated rejection, or conflicting later decision is rejected and leaves the first reviewer, review time, remarks, and result unchanged.
+
+## S. End-to-end bank onboarding
+
+- **Actor:** Bank operator, followed by Application Admin, then the approved bank operator
+- **Preconditions:** A unique bank account and profile have not yet been registered
+- **Steps:** Register the account and bank, sign in while pending, complete admin review, sign in again, create and stock owned inventory, receive an assigned request, review and accept it, reserve matching stock, and record fulfilment.
+- **Result:** Pending authentication succeeds but the Bank Portal explains that operations await approval. Approval enables the same owner-scoped workspace. Fulfilment records request history and an issued inventory transaction while reconciling total and reserved units.
+- **Authorization:** Operational APIs require an active `VERIFIED` owned bank. Pending, rejected, suspended, and inactive owners are denied by the backend even when they call endpoints directly. Owners see only their inventory and assigned requests; Application Admins retain global access.
+
 ## State-transition summary
 
 | Current | Allowed next states |

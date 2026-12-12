@@ -1,10 +1,27 @@
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import serializers
-from apps.accounts.permissions import is_application_admin
+
 from apps.accounts.models import Role, UserRole
+from apps.accounts.permissions import is_application_admin
+from apps.accounts.serializers import (
+    RegisterSerializer,
+    TokenPairSerializer,
+    UserSerializer,
+)
 from apps.locations.serializers import LocationSerializer
+
 from .models import BloodBank, BloodBankVerification
+
+
+def _submitted_data(serializer):
+    data = getattr(serializer, "initial_data", None)
+
+    if data is None and serializer.parent is not None:
+        root_data = getattr(serializer.root, "initial_data", {})
+        data = root_data.get(serializer.field_name, {})
+
+    return data or {}
 
 
 class BloodBankListSerializer(serializers.ModelSerializer):
@@ -183,6 +200,138 @@ class BloodBankCreateUpdateSerializer(
         return instance
 
 
+class BloodBankAccountRegistrationSerializer(RegisterSerializer):
+    """Account fields accepted by the public bank-registration flow."""
+
+    role = serializers.HiddenField(
+        default=Role.Code.BLOOD_BANK_STAFF,
+    )
+
+    def validate(self, attributes):
+        forbidden_fields = {
+            "role",
+            "roles",
+            "is_staff",
+            "is_superuser",
+            "is_email_verified",
+        }
+        submitted_forbidden = forbidden_fields.intersection(
+            _submitted_data(self)
+        )
+
+        if submitted_forbidden:
+            raise serializers.ValidationError(
+                {
+                    field: "This field cannot be supplied."
+                    for field in sorted(submitted_forbidden)
+                }
+            )
+
+        return super().validate(attributes)
+
+
+class BloodBankProfileRegistrationSerializer(
+    BloodBankCreateUpdateSerializer
+):
+    """Bank fields accepted while creating a new operator account."""
+
+    is_public = serializers.BooleanField(read_only=True)
+
+    def validate(self, attributes):
+        forbidden_fields = {
+            "owner",
+            "source",
+            "source_record_id",
+            "source_metadata",
+            "verification_status",
+            "is_active",
+            "is_public",
+            "information_last_reviewed_at",
+        }
+        submitted_forbidden = forbidden_fields.intersection(
+            _submitted_data(self)
+        )
+
+        if submitted_forbidden:
+            raise serializers.ValidationError(
+                {
+                    field: "This field cannot be supplied."
+                    for field in sorted(submitted_forbidden)
+                }
+            )
+
+        return super().validate(attributes)
+
+
+class BloodBankRegistrationSerializer(serializers.Serializer):
+    """Atomically create a bank operator, role, bank, and review record."""
+
+    account = BloodBankAccountRegistrationSerializer()
+    blood_bank = BloodBankProfileRegistrationSerializer()
+
+    def validate(self, attributes):
+        forbidden_fields = {
+            "role",
+            "roles",
+            "owner",
+            "verification_status",
+            "is_staff",
+            "is_superuser",
+        }
+        submitted_forbidden = forbidden_fields.intersection(
+            self.initial_data
+        )
+
+        if submitted_forbidden:
+            raise serializers.ValidationError(
+                {
+                    field: "This field cannot be supplied."
+                    for field in sorted(submitted_forbidden)
+                }
+            )
+
+        return attributes
+
+    @transaction.atomic
+    def create(self, validated_data):
+        account_serializer = BloodBankAccountRegistrationSerializer()
+        user = account_serializer.create(
+            validated_data["account"]
+        )
+
+        bank_data = {
+            **validated_data["blood_bank"],
+            "owner": user,
+            "source": BloodBank.Source.USER_REGISTERED,
+            "verification_status": (
+                BloodBank.VerificationStatus.PENDING
+            ),
+            "is_active": True,
+            "is_public": True,
+        }
+        blood_bank = BloodBankCreateUpdateSerializer().create(
+            bank_data
+        )
+
+        BloodBankVerification.objects.create(
+            blood_bank=blood_bank,
+            submitted_by=user,
+            license_number=blood_bank.license_number,
+        )
+
+        return {
+            "user": user,
+            "blood_bank": blood_bank,
+        }
+
+
+class BloodBankRegistrationResponseSerializer(serializers.Serializer):
+    message = serializers.CharField()
+    user = UserSerializer()
+    blood_bank = BloodBankDetailSerializer()
+    tokens = TokenPairSerializer()
+
+
 class BloodBankVerificationSerializer(
     serializers.ModelSerializer
 ):
@@ -229,13 +378,30 @@ class BloodBankVerificationDecisionSerializer(
 
     @transaction.atomic
     def save(self, **kwargs):
-        blood_bank = self.context["blood_bank"]
+        blood_bank = (
+            BloodBank.objects.select_for_update().get(
+                pk=self.context["blood_bank"].pk
+            )
+        )
         reviewed_by = self.context["request"].user
         decision = self.validated_data["status"]
         remarks = self.validated_data.get("remarks", "")
 
+        if (
+            blood_bank.verification_status
+            != BloodBank.VerificationStatus.PENDING
+        ):
+            raise serializers.ValidationError(
+                {
+                    "status": (
+                        "A verification decision has already "
+                        "been recorded for this blood bank."
+                    )
+                }
+            )
+
         verification = (
-            blood_bank.verification_records.filter(
+            blood_bank.verification_records.select_for_update().filter(
                 status=BloodBankVerification.Status.PENDING,
             )
             .order_by("-submitted_at")

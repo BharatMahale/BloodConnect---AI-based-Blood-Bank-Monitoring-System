@@ -1,6 +1,7 @@
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+
 from apps.accounts.models import Role, User, UserRole
 from apps.blood_banks.models import (
     BloodBank,
@@ -98,6 +99,47 @@ class BloodBankAPITests(APITestCase):
             response.data["count"],
             1,
         )
+
+    def test_application_admin_can_filter_exact_pending_queue(self):
+        pending_bank = BloodBank.objects.create(
+            owner=self.other_user,
+            location=self.location,
+            name="Pending Review Bank",
+            verification_status=BloodBank.VerificationStatus.PENDING,
+        )
+        BloodBank.objects.create(
+            owner=self.other_user,
+            location=self.location,
+            name="Rejected Review Bank",
+            verification_status=BloodBank.VerificationStatus.REJECTED,
+        )
+        self.client.force_authenticate(user=self.application_admin)
+
+        response = self.client.get(
+            reverse("blood_banks:blood-bank-list"),
+            {"verification_status": BloodBank.VerificationStatus.PENDING},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], str(pending_bank.id))
+
+    def test_pending_filter_does_not_expose_queue_to_non_admins(self):
+        BloodBank.objects.create(
+            owner=self.other_user,
+            location=self.location,
+            name="Private Pending Bank",
+            verification_status=BloodBank.VerificationStatus.PENDING,
+        )
+
+        for user in (None, self.owner, self.staff_only):
+            self.client.force_authenticate(user=user)
+            response = self.client.get(
+                reverse("blood_banks:blood-bank-list"),
+                {"verification_status": BloodBank.VerificationStatus.PENDING},
+            )
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(response.data["count"], 0)
 
     def test_public_bank_detail_does_not_expose_owner_email(self):
         response = self.client.get(

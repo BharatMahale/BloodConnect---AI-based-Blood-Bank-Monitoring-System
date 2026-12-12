@@ -19,18 +19,21 @@ from apps.inventory.services.transactions import (
 )
 from apps.locations.models import Location
 
-
 DEMO_BANK_NAME = "BloodConnect Demo Test Bank"
 DEMO_BANK_SLUG = "bloodconnect-demo-test-bank"
 DEMO_EMAILS = {
     "requester": "requester.demo@bloodconnect.local",
     "staff": "staff.demo@bloodconnect.local",
     "unrelated": "unrelated.demo@bloodconnect.local",
+    "admin": "admin.demo@bloodconnect.local",
+    "staff_only": "staff-only.demo@bloodconnect.local",
 }
 PASSWORD_ENVIRONMENTS = {
     "requester": "BC_DEMO_REQUESTER_PASSWORD",
     "staff": "BC_DEMO_STAFF_PASSWORD",
     "unrelated": "BC_DEMO_UNRELATED_PASSWORD",
+    "admin": "BC_DEMO_ADMIN_PASSWORD",
+    "staff_only": "BC_DEMO_STAFF_ONLY_PASSWORD",
 }
 
 
@@ -90,6 +93,8 @@ class Command(BaseCommand):
             "requester": ("Demo", "Requester"),
             "staff": ("Demo", "Bank Staff"),
             "unrelated": ("Demo", "Unrelated"),
+            "admin": ("Demo", "Application Admin"),
+            "staff_only": ("Demo", "Django Staff Only"),
         }
 
         for kind, email in DEMO_EMAILS.items():
@@ -105,6 +110,8 @@ class Command(BaseCommand):
             user.first_name = first_name
             user.last_name = last_name
             user.is_active = True
+            user.is_staff = kind == "staff_only"
+            user.is_superuser = False
             user.set_password(passwords[kind])
             user.save()
             users[kind] = user
@@ -125,6 +132,16 @@ class Command(BaseCommand):
         )
         self._assign_role(
             users["unrelated"],
+            Role.Code.SEEKER,
+            primary=True,
+        )
+        self._assign_role(
+            users["admin"],
+            Role.Code.ADMIN,
+            primary=True,
+        )
+        self._assign_role(
+            users["staff_only"],
             Role.Code.SEEKER,
             primary=True,
         )

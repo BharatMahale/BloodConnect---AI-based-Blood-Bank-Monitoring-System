@@ -2,7 +2,9 @@ from rest_framework.permissions import (
     SAFE_METHODS,
     BasePermission,
 )
+
 from apps.accounts.permissions import is_application_admin
+from apps.blood_banks.permissions import can_operate_blood_bank
 
 
 class IsBloodBankOwnerOrAdmin(BasePermission):
@@ -64,10 +66,9 @@ class IsBloodBankOwnerOrAdmin(BasePermission):
             None,
         )
 
-        return bool(
-            blood_bank
-            and blood_bank.owner_id
-            == request.user.id
+        return can_operate_blood_bank(
+            request.user,
+            blood_bank,
         )
 
 
@@ -75,7 +76,4 @@ def can_manage_blood_bank(user, blood_bank):
     if not user or not user.is_authenticated:
         return False
 
-    if is_application_admin(user):
-        return True
-
-    return blood_bank.owner_id == user.id
+    return can_operate_blood_bank(user, blood_bank)

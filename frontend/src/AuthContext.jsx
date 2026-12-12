@@ -32,7 +32,7 @@ export function AuthProvider({ children }) {
     try { if (session?.refresh) await api('auth/logout/', { method: 'POST', body: JSON.stringify({ refresh: session.refresh }) }) } catch { /* local logout remains available */ }
     sessionStore.set(null); setUser(null)
   }
-  const value = useMemo(() => ({ user, loading, authenticate, logout, refreshUser: restore, isStaff: Boolean(user?.roles?.some((r) => ['ADMIN', 'BLOOD_BANK_STAFF'].includes(r))) }), [user, loading, restore])
+  const value = useMemo(() => ({ user, loading, authenticate, logout, refreshUser: restore, isAdmin: Boolean(user?.is_application_admin), isStaff: Boolean(user?.roles?.some((r) => ['ADMIN', 'BLOOD_BANK_STAFF'].includes(r))) }), [user, loading, restore])
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

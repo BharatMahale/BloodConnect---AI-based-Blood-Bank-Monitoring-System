@@ -7,10 +7,17 @@ from rest_framework.permissions import (
     IsAuthenticated,
 )
 from rest_framework.response import Response
+from rest_framework_simplejwt.tokens import RefreshToken
+
 from apps.accounts.permissions import (
     IsAdmin,
     is_application_admin,
 )
+from apps.accounts.serializers import UserSerializer
+from apps.locations.utils.distance import (
+    calculate_haversine_distance,
+)
+
 from .filters import BloodBankFilter
 from .models import BloodBank, BloodBankVerification
 from .permissions import IsBloodBankOwnerOrAdminOrReadOnly
@@ -18,13 +25,12 @@ from .serializers import (
     BloodBankCreateUpdateSerializer,
     BloodBankDetailSerializer,
     BloodBankListSerializer,
+    BloodBankRegistrationResponseSerializer,
+    BloodBankRegistrationSerializer,
     BloodBankVerificationDecisionSerializer,
     BloodBankVerificationSerializer,
     NearbyBloodBankSerializer,
     NearbySearchQuerySerializer,
-)
-from apps.locations.utils.distance import (
-    calculate_haversine_distance,
 )
 
 
@@ -80,6 +86,9 @@ class BloodBankViewSet(viewsets.ModelViewSet):
         ).distinct()
 
     def get_serializer_class(self):
+        if self.action == "register":
+            return BloodBankRegistrationSerializer
+
         if self.action == "list":
             return BloodBankListSerializer
 
@@ -93,6 +102,7 @@ class BloodBankViewSet(viewsets.ModelViewSet):
             "list",
             "retrieve",
             "nearby",
+            "register",
         ]
 
         if self.action in public_actions:
@@ -157,6 +167,51 @@ class BloodBankViewSet(viewsets.ModelViewSet):
                     "verification."
                 ),
                 "blood_bank": output.data,
+            },
+            status=status.HTTP_201_CREATED,
+        )
+
+    @extend_schema(
+        summary="Register a blood-bank operator account and bank",
+        request=BloodBankRegistrationSerializer,
+        responses={
+            status.HTTP_201_CREATED: (
+                BloodBankRegistrationResponseSerializer
+            )
+        },
+    )
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="register",
+        url_name="register",
+        permission_classes=[AllowAny],
+        authentication_classes=[],
+    )
+    def register(self, request):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        registration = serializer.save()
+
+        user = registration["user"]
+        blood_bank = registration["blood_bank"]
+        refresh = RefreshToken.for_user(user)
+
+        return Response(
+            {
+                "message": (
+                    "Blood-bank account registration submitted "
+                    "for verification."
+                ),
+                "user": UserSerializer(user).data,
+                "blood_bank": BloodBankDetailSerializer(
+                    blood_bank,
+                    context=self.get_serializer_context(),
+                ).data,
+                "tokens": {
+                    "access": str(refresh.access_token),
+                    "refresh": str(refresh),
+                },
             },
             status=status.HTTP_201_CREATED,
         )
@@ -232,6 +287,7 @@ class BloodBankViewSet(viewsets.ModelViewSet):
 
         serializer.is_valid(raise_exception=True)
         verification = serializer.save()
+        blood_bank.refresh_from_db()
 
         return Response(
             {

@@ -17,7 +17,7 @@ For exhaustive schemas, validation constraints, pagination, and response definit
 | POST | `/api/v1/auth/login/` | Public | Authenticate with email/password. Returns access, refresh, and user data. |
 | POST | `/api/v1/auth/token/refresh/` | Refresh token | Rotate a refresh token and obtain a new access token. Rotation and blacklisting are enabled. |
 | POST | `/api/v1/auth/logout/` | Authenticated | Blacklist the supplied refresh token. |
-| GET | `/api/v1/auth/me/` | Authenticated | Return the current user, active roles, and primary role. |
+| GET | `/api/v1/auth/me/` | Authenticated | Return the current user, active roles, primary role, and the computed `is_application_admin` capability. |
 | PATCH/PUT | `/api/v1/auth/me/` | Authenticated | Update supported current-user fields such as first name, last name, and phone. Email and role fields are read-only. |
 | POST | `/api/v1/auth/change-password/` | Authenticated | Change password using current password, new password, and confirmation. |
 
@@ -27,12 +27,12 @@ Locations are nested within blood-bank resources; there is no standalone public 
 
 | Method | Path | Authentication | Purpose and scoping |
 |---|---|---|---|
-| GET | `/api/v1/blood-banks/` | Public | Paginated search/filter/order of public active verified or directory-imported banks. Owners also see their bank; Application Admins see all. |
+| GET | `/api/v1/blood-banks/` | Public | Paginated search/filter/order of visible banks. Owners also see their bank; Application Admins see all. The exact `verification_status` filter supports the pending admin queue without changing queryset visibility. |
 | POST | `/api/v1/blood-banks/` | Authenticated | Register a user-owned bank in pending verification state. Body includes bank details and nested location. |
 | GET | `/api/v1/blood-banks/{slug}/` | Public/scoped | Retrieve a visible bank. Owner email is returned only to the owner or Application Admin. |
 | PUT/PATCH | `/api/v1/blood-banks/{slug}/` | Owner/Application Admin | Update supported bank and nested location fields. |
 | DELETE | `/api/v1/blood-banks/{slug}/` | Owner/Application Admin | Soft-deactivate the bank by making it inactive and non-public. |
-| POST | `/api/v1/blood-banks/{slug}/verify/` | Application Admin | Approve or reject with `status` and optional `remarks`. Uses the application `ADMIN` role, not `is_staff`. |
+| POST | `/api/v1/blood-banks/{slug}/verify/` | Application Admin | Approve or reject a `PENDING` bank with `status` and optional `remarks`. The decision is atomic and final; later repeated or conflicting attempts return `400` without changing the original review. Uses the application `ADMIN` role, not `is_staff`. |
 | GET | `/api/v1/blood-banks/nearby/` | Public | Find visible banks by required `latitude`/`longitude`; optional radius, category, component/apheresis flags, and verified-only filter. |
 | POST | `/api/v1/locations/geocode/` | Public | Resolve a trimmed `address` (1–250 characters) into `{address, latitude, longitude}`. Returns 404 if no match, 429 when the provider slot is busy, or 503 when unavailable. |
 | POST | `/api/v1/locations/reverse-geocode/` | Public | Resolve geographic `latitude`/`longitude` into `{address, latitude, longitude}`. Coordinates must be within ±90/±180. The returned coordinates are the submitted browser position. |
@@ -47,10 +47,13 @@ Important bank response fields include ID, name, slug, category, location, conta
 | GET | `/api/v1/blood-components/` | Public | List active component reference data. |
 | GET | `/api/v1/inventory/` | Public/scoped | List inventory. Public access is constrained to visible banks; `owned=true` scopes owner workspaces. Supports bank/group/component filters. |
 | GET | `/api/v1/inventory/{id}/` | Public/scoped | Retrieve one visible inventory row. |
+| POST | `/api/v1/inventory/` | Approved active bank owner/Application Admin | Create an inventory row for a bank, blood group, and component. Owner checks include the submitted bank ID. |
 | POST | `/api/v1/inventory/{id}/update-stock/` | Bank owner/Application Admin | Audited stock movement. Body uses transaction type, quantity, reason, and optional reference number. `ADJUSTMENT` treats quantity as the corrected total. |
 | GET | `/api/v1/inventory/{id}/transactions/` | Bank owner/Application Admin | List the inventory row's transaction audit history. |
 
 Inventory responses distinguish `total_units`, `reserved_units`, and computed available units. Services reject negative inventory and corrected totals below reserved units.
+
+Bank-owner inventory and assigned-request operations require an active bank in `VERIFIED` state. Pending, rejected, suspended, and inactive banks cannot create or change inventory, read private transaction history, update assigned-request status, reserve, release, or fulfil inventory. Application Admin operations retain their documented global scope.
 
 ## Blood requests
 

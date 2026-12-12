@@ -19,6 +19,7 @@ from rest_framework.permissions import (
 )
 from rest_framework.response import Response
 
+from apps.accounts.permissions import is_application_admin
 from apps.blood_requests.filters import (
     BloodRequestFilter,
 )
@@ -29,7 +30,6 @@ from apps.blood_requests.permissions import (
     IsBloodRequestParticipant,
     manages_request_blood_bank,
 )
-from apps.accounts.permissions import is_application_admin
 from apps.blood_requests.serializers import (
     AssignBloodBankSerializer,
     BloodBankSuggestionSerializer,
@@ -135,7 +135,13 @@ class BloodRequestViewSet(
 
         return queryset.filter(
             Q(requester=user)
-            | Q(blood_bank__owner=user)
+            | Q(
+                blood_bank__owner=user,
+                blood_bank__is_active=True,
+                blood_bank__verification_status=(
+                    "VERIFIED"
+                ),
+            )
         ).distinct()
 
     def get_serializer_class(self):

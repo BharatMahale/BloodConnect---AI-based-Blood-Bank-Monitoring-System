@@ -1,4 +1,5 @@
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema
 from rest_framework import filters, status, viewsets
@@ -10,6 +11,8 @@ from rest_framework.permissions import (
 from rest_framework.response import Response
 
 from apps.accounts.permissions import is_application_admin
+from apps.blood_banks.models import BloodBank
+
 from .filters import BloodInventoryFilter
 from .models import (
     BloodComponent,
@@ -29,8 +32,6 @@ from .services.transactions import (
     adjust_inventory,
     record_inventory_transaction,
 )
-from django.db.models import Q
-from apps.blood_banks.models import BloodBank
 
 
 class BloodGroupViewSet(
@@ -140,7 +141,11 @@ class BloodInventoryViewSet(
 
         if user.is_authenticated:
             visibility_condition |= Q(
-                blood_bank__owner=user
+                blood_bank__owner=user,
+                blood_bank__is_active=True,
+                blood_bank__verification_status=(
+                    BloodBank.VerificationStatus.VERIFIED
+                ),
             )
 
         return queryset.filter(

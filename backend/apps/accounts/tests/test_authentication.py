@@ -1,6 +1,7 @@
 from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
+
 from apps.accounts.models import Role, User, UserRole
 
 
@@ -190,6 +191,30 @@ class AuthenticationTests(APITestCase):
             response.data["email"],
             self.user.email,
         )
+        self.assertFalse(response.data["is_application_admin"])
+
+    def test_admin_role_and_superuser_are_reported_as_application_admins(self):
+        admin_role = Role.objects.create(
+            code=Role.Code.ADMIN,
+            name="Application Admin",
+        )
+        UserRole.objects.create(
+            user=self.user,
+            role=admin_role,
+            is_primary=False,
+        )
+        self.client.force_authenticate(user=self.user)
+
+        role_response = self.client.get(reverse("accounts:current-user"))
+        self.assertTrue(role_response.data["is_application_admin"])
+
+        superuser = User.objects.create_superuser(
+            email="superuser@example.com",
+            password="StrongAdminPass@123",
+        )
+        self.client.force_authenticate(user=superuser)
+        superuser_response = self.client.get(reverse("accounts:current-user"))
+        self.assertTrue(superuser_response.data["is_application_admin"])
 
     def test_user_can_update_profile(self):
         self.client.force_authenticate(
